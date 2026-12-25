@@ -35,12 +35,18 @@
 
 #define PAGE_SIZE               4096u
 
-/* HCR_EL2: the bits vm_init() sets */
+/* HCR_EL2 */
 #define HCR_VM                  (1ull << 0)
 #define HCR_FMO                 (1ull << 3)
 #define HCR_IMO                 (1ull << 4)
 #define HCR_AMO                 (1ull << 5)
+#define HCR_TGE                 (1ull << 27)
 #define HCR_RW                  (1ull << 31)
+#define HCR_E2H                 (1ull << 34)
+
+/* CPTR_EL2 that traps nothing, in the layout HCR_EL2.E2H selects */
+#define CPTR_NONE               0x33ffull
+#define CPTR_NONE_E2H           (3ull << 20)    /* FPEN */
 
 /* A stage-2 table: 39-bit guest physical addresses, 4 KiB granule */
 #define STAGE2_TABLES           8
@@ -74,7 +80,7 @@ void stage2_invalidate_all(const struct stage2 *s2);
 struct vm {
     uint64_t x[31];
     uint64_t pc, pstate;
-    uint64_t hcr;               /* HCR_EL2 while it runs */
+    uint64_t hcr, mdcr, cptr;   /* HCR, MDCR and CPTR_EL2 while it runs */
     const struct stage2 *s2;
     uint64_t stack[256] __attribute__((aligned(16)));
 
@@ -87,7 +93,9 @@ typedef uint64_t (*vm_payload_t)(uint64_t arg);
 
 /*
  * Prepare core 0's EL1 (MMU and caches off, vectors that report to EL2)
- * and @vm to call @fn(@arg) there with its exceptions masked. From EL2.
+ * and @vm to call @fn(@arg) there with its exceptions masked, under stage 2
+ * and with physical interrupts taken to EL2, but no other trap. From EL2,
+ * with HCR_EL2.E2H clear.
  */
 void vm_init(struct vm *vm, const struct stage2 *s2, vm_payload_t fn,
              uint64_t arg);
@@ -95,8 +103,8 @@ void vm_init(struct vm *vm, const struct stage2 *s2, vm_payload_t fn,
 /*
  * Run @vm on core 0 until an exception is taken to EL2, and describe that
  * in @vm. Running it again resumes at vm->pc. An interrupt that ends the
- * run is left pending: nothing has acknowledged it. HCR_EL2, VTTBR_EL2
- * and EL1's registers stay as they are when it ends.
+ * run is left pending: nothing has acknowledged it. HCR_EL2 (but for E2H
+ * and TGE), VTTBR_EL2 and EL1's registers stay as they are when it ends.
  */
 void vm_run(struct vm *vm);
 
@@ -108,6 +116,29 @@ bool vm_returned(const struct vm *vm);
  * and FAR_EL1 describe it, and @kind says which it has to be.
  */
 bool vm_took(const struct vm *vm, enum exc_kind kind);
+
+/*
+ * Payloads that read, return and write a system register, through x7: the
+ * register that the syndrome of a trapped access names.
+ */
+#define VM_READS(name, reg)                                             \
+    static uint64_t name(uint64_t arg)                                  \
+    {                                                                   \
+        uint64_t val;                                                   \
+                                                                        \
+        (void)arg;                                                      \
+        __asm__ volatile("mrs x7, " #reg "; mov %0, x7"                 \
+                         : "=r"(val) : : "x7");                         \
+        return val;                                                     \
+    }
+
+#define VM_WRITES(name, reg)                                            \
+    static uint64_t name(uint64_t arg)                                  \
+    {                                                                   \
+        __asm__ volatile("mov x7, %0; msr " #reg ", x7"                 \
+                         : : "r"(arg) : "x7");                          \
+        return 0;                                                       \
+    }
 
 /* Called by exception_dispatch(): does not return if a VM was running */
 void vm_exit(struct exc_frame *frame, enum exc_kind kind, uint64_t esr,

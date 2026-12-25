@@ -139,6 +139,9 @@ void vm_init(struct vm *vm, const struct stage2 *s2, vm_payload_t fn,
     if (current_el() != 2 || this_core() != 0) {
         bm_panic("vm_init: EL2 on core 0 only");
     }
+    if (read_sysreg(hcr_el2) & HCR_E2H) {
+        bm_panic("vm_init: the names of EL1's registers mean EL2's");
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(vm->x); i++) {
         vm->x[i] = 0;
     }
@@ -147,6 +150,8 @@ void vm_init(struct vm *vm, const struct stage2 *s2, vm_payload_t fn,
     vm->pc = (uintptr_t)fn;
     vm->pstate = SPSR_DAIF | SPSR_EL1H;
     vm->hcr = HCR_RW | HCR_AMO | HCR_IMO | HCR_FMO | HCR_VM;
+    vm->mdcr = read_sysreg(mdcr_el2);
+    vm->cptr = CPTR_NONE;
     vm->s2 = s2;
 
     write_sysreg(sctlr_el1, SCTLR_EL1_RES1);
@@ -159,6 +164,10 @@ void vm_init(struct vm *vm, const struct stage2 *s2, vm_payload_t fn,
 
 void vm_run(struct vm *vm)
 {
+    uint64_t hcr = read_sysreg(hcr_el2);
+    uint64_t mdcr = read_sysreg(mdcr_el2);
+    uint64_t cptr = read_sysreg(cptr_el2);
+
     irq_mask();
     write_sysreg(vttbr_el2, vttbr(vm->s2));
     /*
@@ -167,12 +176,23 @@ void vm_run(struct vm *vm)
      * translations that a test of TLB invalidation needs cached.
      */
     write_sysreg(hcr_el2, vm->hcr);
+    isb();                      /* E2H decides CPTR_EL2's layout */
+    write_sysreg(cptr_el2, vm->cptr);
+    write_sysreg(mdcr_el2, vm->mdcr);
     write_sysreg(elr_el2, vm->pc);
     write_sysreg(spsr_el2, vm->pstate);
     isb();
     running = vm;
     vm_enter(vm);
     running = NULL;
+    write_sysreg(mdcr_el2, mdcr);
+    if ((vm->hcr ^ hcr) & (HCR_E2H | HCR_TGE)) {
+        write_sysreg(hcr_el2, (vm->hcr & ~(HCR_E2H | HCR_TGE)) |
+                              (hcr & (HCR_E2H | HCR_TGE)));
+        isb();
+    }
+    write_sysreg(cptr_el2, cptr);
+    isb();
 }
 
 void vm_exit(struct exc_frame *frame, enum exc_kind kind, uint64_t esr,

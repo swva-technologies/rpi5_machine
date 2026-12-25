@@ -124,6 +124,7 @@ TEST(timer_secure, "timer/secure-physical")
  */
 #define CNTHCTL_EL1PCTEN        BIT(0)          /* EL1 reads CNTPCT_EL0 */
 #define CNTHCTL_EL1PCEN         BIT(1)          /* and uses CNTP_*_EL0 */
+#define CNTHCTL_E2H_SHIFT       10              /* both, with HCR_EL2.E2H */
 
 static struct stage2 s2;
 static struct vm vm;
@@ -208,40 +209,15 @@ TEST(timer_guest_virtual, "timer/guest-virtual")
                vm.x[19] - now);
 }
 
-/* ESR_EL2.ISS of a trapped system register access, less its Rt */
-#define SYSREG_ISS(op0, op1, crn, crm, op2, read)                       \
-    ((op0) << 20 | (op2) << 17 | (op1) << 14 | (crn) << 10 |            \
-     (crm) << 1 | (read))
-#define SYSREG_RT(esr)          (((esr) >> 5) & 0x1f)
-
-#define READS(name, reg)                                                \
-    static uint64_t name(uint64_t arg)                                  \
-    {                                                                   \
-        uint64_t val;                                                   \
-                                                                        \
-        (void)arg;                                                      \
-        __asm__ volatile("mrs x7, " #reg "; mov %0, x7"                 \
-                         : "=r"(val) : : "x7");                         \
-        return val;                                                     \
-    }
-
-#define WRITES(name, reg)                                               \
-    static uint64_t name(uint64_t arg)                                  \
-    {                                                                   \
-        __asm__ volatile("mov x7, %0; msr " #reg ", x7"                 \
-                         : : "r"(arg) : "x7");                          \
-        return 0;                                                       \
-    }
-
-READS(read_cntpct, cntpct_el0)
-READS(read_cntp_tval, cntp_tval_el0)
-READS(read_cntp_ctl, cntp_ctl_el0)
-READS(read_cntp_cval, cntp_cval_el0)
-WRITES(write_cntp_tval, cntp_tval_el0)
-WRITES(write_cntp_ctl, cntp_ctl_el0)
-WRITES(write_cntp_cval, cntp_cval_el0)
-READS(read_cntvct, cntvct_el0)
-READS(read_cntv_ctl, cntv_ctl_el0)
+VM_READS(read_cntpct, cntpct_el0)
+VM_READS(read_cntp_tval, cntp_tval_el0)
+VM_READS(read_cntp_ctl, cntp_ctl_el0)
+VM_READS(read_cntp_cval, cntp_cval_el0)
+VM_WRITES(write_cntp_tval, cntp_tval_el0)
+VM_WRITES(write_cntp_ctl, cntp_ctl_el0)
+VM_WRITES(write_cntp_cval, cntp_cval_el0)
+VM_READS(read_cntvct, cntvct_el0)
+VM_READS(read_cntv_ctl, cntv_ctl_el0)
 
 static const struct timer_access {
     const char *name;
@@ -270,6 +246,7 @@ static const struct timer_access {
 /*
  * Each of the two controls traps what it names and nothing else, and the
  * trap says which register, which way and through which general register.
+ * HCR_EL2.E2H moves the controls.
  */
 TEST(timer_guest_traps, "timer/guest-traps")
 {
@@ -280,28 +257,36 @@ TEST(timer_guest_traps, "timer/guest-traps")
     uint64_t cnthctl = read_sysreg(cnthctl_el2);
 
     stage2_init(&s2, 1);
-    for (uint32_t enabled = 0; enabled < 4; enabled++) {
+    for (uint32_t mode = 0; mode < 8; mode++) {
+        uint32_t enabled = mode & 3;
+        bool e2h = mode & 4;
+
         for (unsigned i = 0; i < ARRAY_SIZE(timer_accesses); i++) {
             const struct timer_access *a = &timer_accesses[i];
             bool traps = a->enable && !(enabled & a->enable);
 
             vm_init(&vm, &s2, a->fn, 0);
-            write_sysreg(cnthctl_el2, enabled);
+            if (e2h) {
+                vm.hcr |= HCR_E2H;
+                vm.cptr = CPTR_NONE_E2H;
+            }
+            write_sysreg(cnthctl_el2,
+                         e2h ? enabled << CNTHCTL_E2H_SHIFT : enabled);
             vm_run(&vm);
             write_sysreg(cnthctl_el2, cnthctl);
             write_sysreg(cntp_ctl_el0, 0);
             isb();
             if (!traps) {
-                ASSERT_MSG(vm_returned(&vm), "%s with CNTHCTL 0x%x: ESR 0x%lx",
-                           a->name, enabled, vm.esr);
+                ASSERT_MSG(vm_returned(&vm), "%s with E2H %u, EL1PC*EN 0x%x: ESR 0x%lx",
+                           a->name, e2h, enabled, vm.esr);
                 continue;
             }
             ASSERT_MSG(vm.kind == EXC_SYNC &&
                        ESR_EC(vm.esr) == ESR_EC_SYSREG,
-                       "%s with CNTHCTL 0x%x: ESR 0x%lx", a->name, enabled,
-                       vm.esr);
-            ASSERT_EQ(SYSREG_RT(vm.esr), 7);
-            ASSERT_MSG((vm.esr & 0x1fffc1f) == a->iss, "%s: ESR 0x%lx",
+                       "%s with E2H %u, EL1PC*EN 0x%x: ESR 0x%lx",
+                       a->name, e2h, enabled, vm.esr);
+            ASSERT_EQ(ESR_SYSREG_RT(vm.esr), 7);
+            ASSERT_MSG(ESR_SYSREG(vm.esr) == a->iss, "%s: ESR 0x%lx",
                        a->name, vm.esr);
         }
     }

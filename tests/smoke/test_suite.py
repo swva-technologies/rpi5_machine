@@ -33,7 +33,8 @@ ECHO_PROMPT = "# uart/echo: send a line"
 
 # Tests that run a guest of EL2, which the suite at EL3 is not
 GUEST_TESTS = {name for name in EXPECTED
-               if name.startswith(("stage2/", "timer/guest-"))}
+               if name.startswith(("stage2/", "timer/guest-", "traps/",
+                                   "vgic/", "vhe/"))}
 
 # Skipped wherever the suite runs: uart/echo, unless answered
 ALWAYS_SKIPPED = {"uart/echo"}

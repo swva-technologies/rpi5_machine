@@ -34,8 +34,8 @@ test code:
   routing the caller chooses; `gic/security-groups` uses it;
 * at EL2, `vm_run()` (`bm/vm.h`) runs a function at EL1 under a stage-2
   table that maps the program's image and what the test adds, until
-  something is taken to EL2, and says what that was; the `stage2/` and
-  `timer/guest-` tests use it.
+  something is taken to EL2, and says what that was; the `stage2/`,
+  `timer/guest-`, `traps/`, `vgic/` and `vhe/` tests use it.
 
 Before `bm_main()` runs on core 0, the runtime looks for a device tree in
 `x0` (the Linux boot protocol, used by firmware and by QEMU for an `Image`)
@@ -162,6 +162,9 @@ one, which checks that `sd/mbr` skips without a card.
 | GIC | geometry, an SGI to self, Group 0 and 1 across the Secure and Non-secure worlds (EL3) |
 | Generic timers | frequency; the EL1, EL2 and Secure physical timers; the EL1 physical and virtual timers on every core, with a virtual offset above the count; for a guest at EL1, the count less its offset, its virtual timer's interrupt taken to EL2, and the traps of the physical counter and timer (EL2) |
 | Stage 2 | a guest's data aborts at EL2: the syndrome of a load and a store of every width, the guest physical address, with the guest's own translation off and on, translation and permission faults; two guests' translations kept apart by their VMIDs, and invalidated by address and by VMID (EL2) |
+| Trap controls | each bit of `HCR_EL2`, `MDCR_EL2` and `CPTR_EL2` that a hypervisor here fixes for its guests, alone and without it, with and without `E2H`: the instruction traps with the right syndrome, or runs; a guest's own breakpoints; what a guest kernel does all the time running free under all of them (EL2) |
+| Virtual GIC | list registers through the virtual CPU interface: delivery to the guest's IRQ vector, acknowledge, completion, priorities; each maintenance condition, raised and not, enabled and not; an entry linked to its physical interrupt (EL2) |
+| Host extensions | a program at EL0 under EL2's own translation, EL1's register names redirected to EL2's and the `_EL12` ones to EL1's, the EL2 timer through the EL1 timer's names (EL2) |
 | SMP | each core's `MPIDR_EL1`, PSCI `CPU_ON` of every core, SGIs between every pair of cores and to all others, an SPI routed to each core in turn; `CPU_ON`/`CPU_OFF`/`AFFINITY_INFO` statuses |
 | System timer | rate against the generic counter, every comparator's interrupt |
 | Firmware | the mailbox's board revision, the identity tags, the clocks and the temperature limit through the firmware's tags, a tryboot's reboot flag, the real-time clock's count, time, alarm and charger range, a framebuffer allocated in the VideoCore's memory |

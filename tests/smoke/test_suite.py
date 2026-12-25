@@ -31,6 +31,10 @@ EXPECTED = {name for src in (ROOT / "tests/guest/suite").glob("*.c")
 # uart/echo asks for a line with this note and skips without an answer
 ECHO_PROMPT = "# uart/echo: send a line"
 
+# Tests that run a guest of EL2, which the suite at EL3 is not
+GUEST_TESTS = {name for name in EXPECTED
+               if name.startswith(("stage2/", "timer/guest-"))}
+
 # Skipped wherever the suite runs: uart/echo, unless answered
 ALWAYS_SKIPPED = {"uart/echo"}
 
@@ -193,7 +197,7 @@ class SuiteTest(SuiteChecks, unittest.TestCase):
             with self.subTest(dt=mode):
                 run = run_suite(dtb=self.suite_dtb(mode), secure=True)
                 skipped = {"psci/version", "psci/cpu-on-off", "smp/cpu-on",
-                           "timer/el2-physical"}
+                           "timer/el2-physical"} | GUEST_TESTS
                 if mode == "none":
                     skipped.add("platform/device-tree")
                 self.check(run, skipped)

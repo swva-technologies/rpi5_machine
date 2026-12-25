@@ -11,6 +11,7 @@
 #include <bm/gic.h>
 #include <bm/io.h>
 #include <bm/runtime.h>
+#include <bm/vm.h>
 #include <bm/world.h>
 
 #define MAX_INTID               1020
@@ -100,6 +101,9 @@ void exception_dispatch(struct exc_frame *frame, uint64_t vector)
     enum exc_source source = vector >> 2;
     uint64_t esr = exc_esr(), far = exc_far();
 
+    if (source == EXC_FROM_LOWER_A64 && current_el() == 2) {
+        vm_exit(frame, kind, esr, far);     /* returns if no VM was running */
+    }
     /* From a lower level: the code bm_run_nonsecure_el2() runs */
     if ((source == EXC_FROM_CURRENT_SPX || source == EXC_FROM_LOWER_A64) &&
         (kind == EXC_IRQ || kind == EXC_FIQ)) {

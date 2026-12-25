@@ -59,7 +59,10 @@ uint64_t exc_esr(void);
 uint64_t exc_far(void);
 
 #define ESR_EC(esr)             (((esr) >> 26) & 0x3f)
+#define ESR_EC_HVC64            0x16
 #define ESR_EC_SMC64            0x17
+#define ESR_EC_SYSREG           0x18
+#define ESR_EC_DABT_LOWER       0x24
 #define ESR_EC_HLT              0x32
 
 /*

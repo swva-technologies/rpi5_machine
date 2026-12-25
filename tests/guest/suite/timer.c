@@ -10,11 +10,13 @@
 #include <bm/gic.h>
 #include <bm/test.h>
 #include <bm/timer.h>
+#include <bm/vm.h>
 
 /* GIC-400 PPIs of the Cortex-A76 timers (bcm2712.dtsi "timer" node) */
 #define PPI_SEC_PHYS            GIC_PPI(13)
 #define PPI_NS_PHYS             GIC_PPI(14)
 #define PPI_HYP_PHYS            GIC_PPI(10)
+#define PPI_VIRT                GIC_PPI(11)
 
 #define CNT_CTL_ENABLE          BIT(0)
 #define CNT_CTL_IMASK           BIT(1)
@@ -114,4 +116,178 @@ TEST(timer_secure, "timer/secure-physical")
         SKIP("runs at EL3 only");
     }
     check_timer_irq(TIMER_SEC_PHYS, PPI_SEC_PHYS);
+}
+
+/*
+ * The timers of a guest: code at EL1 whose EL2 offsets the virtual count
+ * and keeps the physical timer to itself.
+ */
+#define CNTHCTL_EL1PCTEN        BIT(0)          /* EL1 reads CNTPCT_EL0 */
+#define CNTHCTL_EL1PCEN         BIT(1)          /* and uses CNTP_*_EL0 */
+#define CNTHCTL_E2H_SHIFT       10              /* both, with HCR_EL2.E2H */
+
+static struct stage2 s2;
+static struct vm vm;
+
+static uint64_t read_virtual_count(uint64_t arg)
+{
+    (void)arg;
+    isb();
+    return read_sysreg(cntvct_el0);
+}
+
+/* The guest's count is the physical one less CNTVOFF_EL2, wrapping */
+TEST(timer_guest_offset, "timer/guest-offset")
+{
+    static const uint64_t offsets[] = { 0, 1000000000, -1000000000ull };
+
+    if (current_el() != 2) {
+        SKIP("runs at EL2 only");
+    }
+    stage2_init(&s2, 1);
+    for (unsigned i = 0; i < ARRAY_SIZE(offsets); i++) {
+        uint64_t before = counter_now();
+
+        write_sysreg(cntvoff_el2, offsets[i]);
+        vm_init(&vm, &s2, read_virtual_count, 0);
+        vm_run(&vm);
+        write_sysreg(cntvoff_el2, 0);
+
+        uint64_t after = counter_now();
+
+        ASSERT(vm_returned(&vm));
+        ASSERT_LE(vm.x[0] + offsets[i] - before, after - before);
+    }
+}
+
+static uint64_t arm_virtual_timer(uint64_t ticks)
+{
+    uint64_t deadline;
+
+    isb();
+    deadline = read_sysreg(cntvct_el0) + ticks;
+    write_sysreg(cntv_cval_el0, deadline);
+    write_sysreg(cntv_ctl_el0, CNT_CTL_ENABLE);
+    isb();
+    __asm__ volatile("mov x19, %0; 1: b 1b" : : "r"(deadline) : "x19");
+    return 0;
+}
+
+/* The guest's virtual timer interrupts EL2, at its deadline and no sooner */
+TEST(timer_guest_virtual, "timer/guest-virtual")
+{
+    if (current_el() != 2) {
+        SKIP("runs at EL2 only");
+    }
+
+    uint64_t offset = counter_now() + 1000000000;
+
+    write_sysreg(cntvoff_el2, offset);
+    stage2_init(&s2, 1);
+    vm_init(&vm, &s2, arm_virtual_timer, us_to_ticks(10000));
+    gic_enable(PPI_VIRT);
+    /* A timer that never fires must fail the test, not hang it */
+    gic_enable(PPI_HYP_PHYS);
+    timer_write_cval(TIMER_EL2_PHYS, timeout_us(100000));
+    timer_write_ctl(TIMER_EL2_PHYS, CNT_CTL_ENABLE);
+    vm_run(&vm);
+
+    uint64_t now = counter_now() - offset;
+    uint32_t iar = gic_ack();
+    uint64_t ctl = read_sysreg(cntv_ctl_el0);
+
+    write_sysreg(cntv_ctl_el0, 0);
+    write_sysreg(cntvoff_el2, 0);
+    timer_write_ctl(TIMER_EL2_PHYS, 0);
+    gic_disable(PPI_HYP_PHYS);
+    gic_disable(PPI_VIRT);
+    gic_eoi(iar);
+    ASSERT_EQ(vm.kind, EXC_IRQ);
+    ASSERT_EQ(iar & 0x3ff, PPI_VIRT);
+    ASSERT_EQ(ctl, CNT_CTL_ENABLE | CNT_CTL_ISTATUS);
+    ASSERT_MSG((int64_t)(now - vm.x[19]) >= 0, "%lu ticks early",
+               vm.x[19] - now);
+}
+
+VM_READS(read_cntpct, cntpct_el0)
+VM_READS(read_cntp_tval, cntp_tval_el0)
+VM_READS(read_cntp_ctl, cntp_ctl_el0)
+VM_READS(read_cntp_cval, cntp_cval_el0)
+VM_WRITES(write_cntp_tval, cntp_tval_el0)
+VM_WRITES(write_cntp_ctl, cntp_ctl_el0)
+VM_WRITES(write_cntp_cval, cntp_cval_el0)
+VM_READS(read_cntvct, cntvct_el0)
+VM_READS(read_cntv_ctl, cntv_ctl_el0)
+
+static const struct timer_access {
+    const char *name;
+    vm_payload_t fn;
+    uint32_t enable;            /* the CNTHCTL_EL2 bit that lets it be */
+    uint32_t iss;
+} timer_accesses[] = {
+    { "read CNTPCT", read_cntpct, CNTHCTL_EL1PCTEN,
+      SYSREG_ISS(3, 3, 14, 0, 1, 1) },
+    { "read CNTP_TVAL", read_cntp_tval, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 0, 1) },
+    { "read CNTP_CTL", read_cntp_ctl, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 1, 1) },
+    { "read CNTP_CVAL", read_cntp_cval, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 2, 1) },
+    { "write CNTP_TVAL", write_cntp_tval, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 0, 0) },
+    { "write CNTP_CTL", write_cntp_ctl, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 1, 0) },
+    { "write CNTP_CVAL", write_cntp_cval, CNTHCTL_EL1PCEN,
+      SYSREG_ISS(3, 3, 14, 2, 2, 0) },
+    { "read CNTVCT", read_cntvct, 0, 0 },
+    { "read CNTV_CTL", read_cntv_ctl, 0, 0 },
+};
+
+/*
+ * Each of the two controls traps what it names and nothing else, and the
+ * trap says which register, which way and through which general register.
+ * HCR_EL2.E2H moves the controls.
+ */
+TEST(timer_guest_traps, "timer/guest-traps")
+{
+    if (current_el() != 2) {
+        SKIP("runs at EL2 only");
+    }
+
+    uint64_t cnthctl = read_sysreg(cnthctl_el2);
+
+    stage2_init(&s2, 1);
+    for (uint32_t mode = 0; mode < 8; mode++) {
+        uint32_t enabled = mode & 3;
+        bool e2h = mode & 4;
+
+        for (unsigned i = 0; i < ARRAY_SIZE(timer_accesses); i++) {
+            const struct timer_access *a = &timer_accesses[i];
+            bool traps = a->enable && !(enabled & a->enable);
+
+            vm_init(&vm, &s2, a->fn, 0);
+            if (e2h) {
+                vm.hcr |= HCR_E2H;
+                vm.cptr = CPTR_NONE_E2H;
+            }
+            write_sysreg(cnthctl_el2,
+                         e2h ? enabled << CNTHCTL_E2H_SHIFT : enabled);
+            vm_run(&vm);
+            write_sysreg(cnthctl_el2, cnthctl);
+            write_sysreg(cntp_ctl_el0, 0);
+            isb();
+            if (!traps) {
+                ASSERT_MSG(vm_returned(&vm), "%s with E2H %u, EL1PC*EN 0x%x: ESR 0x%lx",
+                           a->name, e2h, enabled, vm.esr);
+                continue;
+            }
+            ASSERT_MSG(vm.kind == EXC_SYNC &&
+                       ESR_EC(vm.esr) == ESR_EC_SYSREG,
+                       "%s with E2H %u, EL1PC*EN 0x%x: ESR 0x%lx",
+                       a->name, e2h, enabled, vm.esr);
+            ASSERT_EQ(ESR_SYSREG_RT(vm.esr), 7);
+            ASSERT_MSG(ESR_SYSREG(vm.esr) == a->iss, "%s: ESR 0x%lx",
+                       a->name, vm.esr);
+        }
+    }
 }

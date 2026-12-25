@@ -26,7 +26,7 @@ LDFLAGS := -nostdlib -static --no-dynamic-linker -T lib/link.ld
 # The runtime every guest links; the test runner (test.c) provides
 # bm_main() for the suite
 LIB_SRCS := start.S console.c exception.c fdt.c gic.c mbox.c pm.c psci.c \
-            rng.c runtime.c string.c world.c world_entry.S
+            rng.c runtime.c string.c vm.c vm_entry.S world.c world_entry.S
 LIB_OBJS := $(patsubst %,$(OUT)/lib/%.o,$(basename $(LIB_SRCS)))
 SUITE_OBJS := $(OUT)/lib/test.o $(patsubst %.c,$(OUT)/%.o,$(wildcard suite/*.c))
 

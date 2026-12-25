@@ -59,8 +59,22 @@ uint64_t exc_esr(void);
 uint64_t exc_far(void);
 
 #define ESR_EC(esr)             (((esr) >> 26) & 0x3f)
+#define ESR_EC_WFX              0x01
+#define ESR_EC_FP               0x07
+#define ESR_EC_SVC64            0x15
+#define ESR_EC_HVC64            0x16
 #define ESR_EC_SMC64            0x17
+#define ESR_EC_SYSREG           0x18
+#define ESR_EC_DABT_LOWER       0x24
+
+/* ISS of a trapped MRS (@read) or MSR, and ESR_ELx's, less the register */
+#define SYSREG_ISS(op0, op1, crn, crm, op2, read)                       \
+    ((op0) << 20 | (op2) << 17 | (op1) << 14 | (crn) << 10 |            \
+     (crm) << 1 | (read))
+#define ESR_SYSREG(esr)         ((esr) & 0x1fffc1f)
+#define ESR_SYSREG_RT(esr)      (((esr) >> 5) & 0x1f)
 #define ESR_EC_HLT              0x32
+#define ESR_EC_BRK64            0x3c
 
 /*
  * In an SGI's handler, the core that sent it (GICC_IAR.CPUID); zero for

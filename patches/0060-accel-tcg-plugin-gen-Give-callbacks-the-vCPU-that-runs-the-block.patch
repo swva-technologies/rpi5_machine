@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 22:10:00 +0000
+Subject: [PATCH] accel/tcg/plugin-gen: Give callbacks the vCPU that runs the
+ block
+
+gen_cpu_index() bakes the translating vCPU's index into the block as a
+constant whenever the block lacks CF_PARALLEL, on the grounds that there is
+then one vCPU. System mode's round-robin, which -icount forces, runs several
+vCPUs in turn without CF_PARALLEL, and they share translated blocks: every
+callback and every inline per-vCPU update of a block then names the vCPU
+that translated it, whichever vCPU executes it. A per-vCPU instruction count
+under -icount -smp 4 charged one core with another's timer ticks.
+
+Use the constant only when the machine has one vCPU. In system mode every
+vCPU exists before code is generated, and user mode sets CF_PARALLEL, and
+flushes, before a second thread runs.
+
+gen_plugin_u64_ptr() also scaled the index in place. When the index is a
+constant, that rewrote the constant for the rest of the block: a later use
+of the same value (a compare with 1, say) saw the product. Scale into a
+temporary of its own.
+---
+ accel/tcg/plugin-gen.c | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/accel/tcg/plugin-gen.c b/accel/tcg/plugin-gen.c
+index 1ffcb4b..d4e5cc2 100644
+--- a/accel/tcg/plugin-gen.c
++++ b/accel/tcg/plugin-gen.c
+@@ -104,8 +104,13 @@ static TCGv_i32 gen_cpu_index(void)
+      * including scoreboard index, will be optimized out.
+      * User-mode flushes all TBs when setting this flag.
+      * In system-mode, all vcpus are created before generating code.
++     *
++     * CF_PARALLEL alone does not say there is one vcpu: system-mode
++     * round-robin (and icount) runs several vcpus in turn without it, and
++     * they share translated blocks.  A constant index there would report
++     * every execution of a block as the vcpu that translated it.
+      */
+-    if (!tcg_cflags_has(current_cpu, CF_PARALLEL)) {
++    if (!tcg_cflags_has(current_cpu, CF_PARALLEL) && !CPU_NEXT(first_cpu)) {
+         return tcg_constant_i32(current_cpu->cpu_index);
+     }
+     TCGv_i32 cpu_index = tcg_temp_ebb_new_i32();
+@@ -141,10 +146,15 @@ static TCGv_ptr gen_plugin_u64_ptr(qemu_plugin_u64 entry)
+     char *base_ptr = arr->data + entry.offset;
+     size_t entry_size = g_array_get_element_size(arr);
+ 
+-    TCGv_i32 cpu_index = gen_cpu_index();
+-    tcg_gen_muli_i32(cpu_index, cpu_index, entry_size);
+-    tcg_gen_ext_i32_ptr(ptr, cpu_index);
+-    tcg_temp_free_i32(cpu_index);
++    /*
++     * gen_cpu_index() returns a constant when the vCPUs run in turn (no
++     * CF_PARALLEL): scale it into a temporary of our own, since writing the
++     * product back would change that constant for the rest of the block.
++     */
++    TCGv_i32 offset = tcg_temp_ebb_new_i32();
++    tcg_gen_muli_i32(offset, gen_cpu_index(), entry_size);
++    tcg_gen_ext_i32_ptr(ptr, offset);
++    tcg_temp_free_i32(offset);
+     tcg_gen_addi_ptr(ptr, ptr, (intptr_t) base_ptr);
+ 
+     return ptr;
